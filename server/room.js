@@ -6,7 +6,8 @@ import { newFlight, stepFlight, DT, TICK, AB } from '../shared/flight.js';
 import { newMissile, stepMissile, seekerSees, decoyChance, lockRange } from '../shared/missile.js';
 import { MAPS, TIMES, PLAY_RADIUS } from '../shared/maps.js';
 import { BTN, encodeSnapshot } from '../shared/protocol.js';
-import { RULES, MODES, sanitizeSettings } from '../shared/rules.js';
+import { RULES, MODES, BOT_FIRE, sanitizeSettings } from '../shared/rules.js';
+import { Training } from './training.js';
 import { botThink, botReset } from './bots.js';
 import { loadField } from './fields.js';
 
@@ -28,6 +29,7 @@ export class Room {
   get humans() { return [...this.players.values()].filter(p => !p.bot); }
   get isTeam() { return this.settings.mode === 'team'; }
   get isDuel() { return this.settings.mode === 'duel'; }
+  get isTraining() { return this.settings.mode === 'egitim'; }
   useMap() { this.map = MAPS[this.settings.map]; const f = loadField(this.settings.map); this.field = f.field; this.bases = f.bases; }
 
   // --- Katılım ---------------------------------------------------------------
@@ -41,6 +43,7 @@ export class Room {
     };
   }
   canJoin() {
+    if (this.isTraining && this.humans.length) return 'Bu oda tek kişilik eğitim uçuşu.';
     if (this.humans.length >= (this.isDuel ? 2 : RULES.maxPlayers)) return 'Oda dolu.';
     return null;
   }
@@ -72,7 +75,7 @@ export class Room {
   }
   smallTeam(me) { let a = 0, b = 0; for (const p of this.players.values()) if (p !== me) { if (p.team) b++; else a++; } return b < a ? 1 : 0; }
   balanceBots() {
-    const want = this.isDuel ? (this.humans.length < 2 ? 2 : this.humans.length) : Math.max(this.humans.length, this.settings.fill);
+    const want = this.isTraining ? 2 : this.isDuel ? (this.humans.length < 2 ? 2 : this.humans.length) : Math.max(this.humans.length, this.settings.fill);
     while (this.players.size > want) { const b = [...this.players.values()].filter(p => p.bot).sort((x, y) => (this.teamSize(y.team) - this.teamSize(x.team)))[0]; if (!b) break; this.dropPlayer(b); }
     while (this.players.size < want) {
       const id = this.freeId(); if (id < 0) break;
@@ -92,13 +95,14 @@ export class Room {
       if (s.mode === 'duel' && this.humans.length > 2) return p.send({ t: 'err', msg: 'Düello en fazla iki oyuncuyla oynanır.' });
       const c = s.map !== this.settings.map; this.settings = s; if (c) this.useMap(); this.sync();
     }
+    else if (m.t === 'skip' && this.lesson && this.state === 'playing') this.lesson.skip();
     else if (m.t === 'start' && p.id === this.host && this.state === 'lobby') this.start();
     else if (m.t === 'tolobby' && p.id === this.host && this.state !== 'lobby') this.toLobby();
   }
   info() {
     return {
       t: 'room', code: this.code, state: this.state, settings: this.settings, host: this.host, tick: this.tick, endTick: this.endTick, until: this.stateUntil,
-      teamScore: this.teamScore, round: this.round, result: this.result, bases: this.bases,
+      teamScore: this.teamScore, round: this.round, result: this.result, bases: this.bases, lesson: this.lesson?.info(),
       players: [...this.players.values()].map(p => ({ id: p.id, name: p.name, bot: p.bot, team: p.team, plane: p.plane, loadout: p.loadout, kills: p.kills, deaths: p.deaths, assists: p.assists, rounds: p.rounds, ping: p.ping, fp: p.lastPlane, fl: p.lastLoadout })),
     };
   }
@@ -108,17 +112,17 @@ export class Room {
   start() {
     this.missiles = []; this.bullets = []; this.flares = []; this.teamScore = [0, 0]; this.round = 0; this.result = null;
     for (const p of [...this.players.values()]) if (p.bot) this.dropPlayer(p);
-    this.balanceBots();
+    this.balanceBots(); this.lesson = this.isTraining ? new Training(this) : null; if (this.lesson) for (const p of this.players.values()) if (p.bot) { p.name = 'Hedef uçak'; p.plane = 'su35'; p.loadout = AIRCRAFT.su35.default.slice(); }
     if (this.isTeam && Math.abs(this.teamSize(0) - this.teamSize(1)) > 1) for (const p of this.players.values()) if (p.bot) p.team = this.smallTeam(p);
     for (const p of this.players.values()) { p.kills = p.deaths = p.assists = p.rounds = 0; p.active = true; p.alive = false; p.epoch = (p.epoch + 1) & 255; }
     this.state = 'countdown'; this.stateUntil = this.tick + 4 * TICK;
     this.endTick = this.stateUntil + this.settings.time * 60 * TICK;
-    this.spawnAll();
+    this.spawnAll(); if (this.lesson) this.lesson.place();
     if (this.isDuel) this.round = 1;
     this.sync();
   }
   toLobby() {
-    this.state = 'lobby'; this.missiles = []; this.bullets = []; this.flares = []; this.result = null;
+    this.state = 'lobby'; this.lesson = null; this.missiles = []; this.bullets = []; this.flares = []; this.result = null;
     for (const p of [...this.players.values()]) { p.alive = false; p.active = false; if (p.bot) this.dropPlayer(p); }
     this.sync();
   }
@@ -171,7 +175,7 @@ export class Room {
     const live = this.state === 'playing';
 
     for (const p of this.players.values()) {
-      if (p.bot) { if (p.alive) botThink(this, p); }
+      if (p.bot) { if (p.alive) this.lesson ? this.lesson.drive(p) : botThink(this, p); }
       else this.takeInput(p);
       if (!p.active) continue;
       if (!p.alive) { if (live && !this.isDuel && p.respawnAt && this.tick >= p.respawnAt) this.spawn(p); continue; }
@@ -184,6 +188,7 @@ export class Room {
       else { p.ackFire = i.fire; p.ackFlare = i.flare; }
       if (s.p.y < this.field.ground(s.p.x, s.p.z) + 2) this.crash(p);
     }
+    if (live && this.lesson) this.lesson.step();
     if (live) { this.stepMissiles(); this.stepBullets(); this.collide(); this.checkEnd(); }
     if (this.events.length) { const m = { t: 'ev', k: this.tick, l: this.events }; for (const p of this.humans) p.send(m); this.events = []; }
     if (this.tick % SNAP_EVERY === 0) { const ps = [...this.players.values()].filter(p => p.active); for (const m of this.missiles) m.burning = m.t < WEAPONS[m.w].burn; for (const p of this.humans) p.send(encodeSnapshot(this.tick, p, ps, this.missiles)); }
@@ -207,7 +212,9 @@ export class Room {
       if (ok && this.tick % 6 === 0) p.los = this.field.clear(p.flight.p, t.flight.p);
       if (ok && !p.los) ok = false;
       if (p.lockTarget !== i.tgt || p.lockW !== w) { p.lock = 0; p.lockTarget = i.tgt; p.lockW = w; p.los = this.field.clear(p.flight.p, t.flight.p); }
-      p.lock = ok ? Math.min(1, p.lock + DT / W.lock) : Math.max(0, p.lock - DT * 2.5);
+      // Kilit kısa süreli kaçırmalara dayanır: tamamlanınca 0,6 s, sonra yavaşça düşer
+      if (ok) { p.lock = Math.min(1, p.lock + DT / (W.lock * (i.btn & BTN.ASSIST && !p.bot ? 0.7 : 1))); if (p.lock >= 1) p.lockHold = this.tick + 0.6 * TICK; }
+      else if (this.tick >= (p.lockHold || 0)) p.lock = Math.max(0, p.lock - DT * 1.4);
     } else { p.lock = 0; p.lockTarget = 255; }
   }
   updateGun(p, i) {
@@ -248,11 +255,12 @@ export class Room {
       p.ackFire = i.fire;
       const w = p.weapons[i.wpn];
       if (!w || this.tick < p.nextFire) return;
-      if (p.lock < 1 || p.lockTarget !== i.tgt) return;
+      if (p.lock < 0.9 || p.lockTarget !== i.tgt) return;
       const hp = nextHardpoint(p.lastLoadout, p.mask, w); if (hp < 0) return;
       p.mask &= ~(1 << hp); p.nextFire = this.tick + 0.6 * TICK; p.safeUntil = 0;
       const s = p.flight, pos = add(s.p, qRot(s.q, hardpointPos(AIRCRAFT[p.lastPlane], hp))), id = this.nextMissile = this.nextMissile % 65535 + 1;
-      this.missiles.push(newMissile(id, w, p.id, i.tgt, pos, s.v, qFwd(s.q)));
+      const m = newMissile(id, w, p.id, i.tgt, pos, s.v, qFwd(s.q)), T = this.players.get(i.tgt); this.missiles.push(m);
+      if (p.bot && T && !T.bot) { m.agi = BOT_FIRE[this.settings.level].agi; T.shotAt = this.tick; }
       this.events.push({ e: 'launch', id: p.id, m: id, w, to: i.tgt, hp });
     }
   }
@@ -316,6 +324,8 @@ export class Room {
   boom(p, s) { this.events.push({ e: 'boom', p: round(p), s }); }
   damage(T, dmg, by, w) {
     if (!T.alive || this.tick < T.safeUntil || this.state !== 'playing') return;
+    if (this.lesson) dmg = this.lesson.hurt(T, dmg); if (!dmg) return;
+    if (T.bot && this.players.get(by)?.bot === false) dmg *= BOT_FIRE[this.settings.level].take;
     const r = T.dmgBy.get(by) || { d: 0, t: 0 }; r.d += dmg; r.t = this.tick; T.dmgBy.set(by, r);
     T.hp -= dmg;
     this.events.push({ e: 'hit', id: T.id, by, d: Math.round(dmg), g: w === 'gun' ? 1 : 0 });
@@ -333,9 +343,10 @@ export class Room {
     if (K && K !== T) { K.kills++; if (this.isTeam) this.teamScore[K.team]++; }
     for (const [id, r] of T.dmgBy) if (id !== by && r.d >= 25 && this.tick - r.t < 15 * TICK) { const h = this.players.get(id); if (h) { h.assists++; help.push(id); } }
     this.events.push({ e: 'kill', v: T.id, k: K && K !== T ? by : -1, w, h: help, p: round(T.flight.p), vel: round(T.flight.v) });
-    this.sync();
+    this.lesson?.killed(T, K); this.sync();
   }
   checkEnd() {
+    if (this.lesson) { if (this.tick >= this.endTick) this.finish(); return; }
     const ps = [...this.players.values()];
     if (this.isDuel) {
       const up = ps.filter(p => p.active && p.alive), pl = ps.filter(p => p.active);

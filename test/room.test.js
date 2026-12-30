@@ -118,3 +118,21 @@ test('istemci tahmini sunucuyla birebir örtüşür', () => {
   }
   assert.ok(dist(c.p, a.flight.p) < 1e-6);
 });
+test('acemi botlar insana peş peşe füze yağdırmaz', () => {
+  const [r, a] = mk({ fill: 6, level: 'acemi', time: 5 }, ['A']); r.start(); steps(r, 245); const at = []; let most = 0;
+  for (let i = 0; i < 60 * 90; i++) {
+    if (a.alive) { a.hp = 100; a.safeUntil = r.tick + 5; }
+    r.step(); most = Math.max(most, r.missiles.filter(m => m.target === a.id && !m.decoy && m.lost < 0.5).length);
+  }
+  assert.ok(most <= 1, 'aynı anda ' + most);
+});
+test('eğitim: adımlar yapıldıkça ilerler, füze oyuncuyu düşürmez', () => {
+  const [r, a] = mk({ mode: 'egitim' }, ['A']); assert.equal(r.canJoin() !== null, true); r.start(); steps(r, 245); assert.equal(r.lesson.id, 'don'); assert.equal(r.players.size, 2);
+  const run = (n, o) => { for (let i = 0; i < n; i++) { r.onInputs(a, [inp(a, typeof o === 'function' ? o() : o)]); r.step(); } };
+  run(60 * 20, { roll: 1 }); assert.equal(r.lesson.id, 'gaz'); run(60 * 4, { thr: 1 }); assert.equal(r.lesson.id, 'fuze');
+  const b = [...r.players.values()].find(p => p.bot); assert.ok(b.alive); r.damage(b, 999, a.id, 'aim9x'); steps(r, 100); assert.equal(r.lesson.id, 'top'); assert.ok(b.alive);
+  r.damage(b, 999, a.id, 'gun'); steps(r, 100); assert.equal(r.lesson.id, 'kacis');
+  let seen = 0; for (let i = 0; i < 60 * 40; i++) { run(1, { roll: 0 }); seen = Math.max(seen, r.missiles.length); } assert.equal(seen, 1); assert.ok(a.alive); assert.equal(a.deaths, 0); assert.equal(r.lesson.id, 'kacis');
+  for (let i = 0; i < 6 && r.lesson.id === 'kacis'; i++) { for (let k = 0; k < 900 && !r.missiles.length; k++) run(1, { roll: 0 }); if (r.missiles.length) { r.missiles[0].lost = 9; steps(r, 700); } } assert.equal(r.lesson.id, 'bitti');
+});
+test('eğitim adımı atlanabilir', () => { const [r, a] = mk({ mode: 'egitim' }, ['A']); r.start(); steps(r, 245); for (let i = 0; i < 5; i++) r.onMessage(a, { t: 'skip' }); assert.equal(r.lesson.id, 'bitti'); r.onMessage(a, { t: 'skip' }); assert.equal(r.lesson.id, 'bitti'); });

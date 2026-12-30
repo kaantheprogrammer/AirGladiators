@@ -3,8 +3,8 @@ import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 
 export const QUALITY = {
-  dusuk: { name: 'Düşük', scale: 0.7, msaa: 0, bloom: false, trees: 0, shadow: 0, lod: 1.6, detail: 0, clouds: 0.5 },
-  orta: { name: 'Orta', scale: 1, msaa: 2, bloom: true, trees: 0.55, shadow: 1024, lod: 2.1, detail: 1, clouds: 0.8 },
+  dusuk: { name: 'Düşük', scale: 0.75, msaa: 0, fxaa: true, bloom: false, trees: 0, shadow: 0, lod: 1.6, detail: 0, clouds: 0.5 },
+  orta: { name: 'Orta', scale: 1, msaa: 0, fxaa: true, bloom: true, trees: 0.55, shadow: 1024, lod: 2.1, detail: 1, clouds: 0.8 },
   yuksek: { name: 'Yüksek', scale: 1, msaa: 4, bloom: true, trees: 1, shadow: 2048, lod: 2.7, detail: 1, clouds: 1 },
 };
 
@@ -31,7 +31,18 @@ export class Renderer {
         c = mix(c, vec3(dot(c, vec3(0.3, 0.59, 0.11))), gray); c *= 1.0 - r * 0.2 - smoothstep(0.02, 0.5, r) * vig;
         c = mix(c, vec3(0.75, 0.05, 0.02), smoothstep(0.12, 0.55, r) * red);
         float n = fract(sin(dot(vUv * 913.7 + time, vec2(12.9898, 78.233))) * 43758.5453); c += (n - 0.5) / 255.0;
-        gl_FragColor = vec4(c, 1.0);
+        gl_FragColor = vec4(c, dot(c, vec3(0.3, 0.59, 0.11)));
+      }`);
+    // FXAA: MSAA'nın çok altında maliyetle kenar yumuşatma (parlaklık alfa kanalında gelir)
+    this.fxaa = mat({ t, px: { value: new THREE.Vector2() } }, `uniform sampler2D t; uniform vec2 px; varying vec2 vUv;
+      void main(){
+        vec4 m = texture2D(t, vUv); float nw = texture2D(t, vUv + vec2(-0.5, 0.5) * px).a, ne = texture2D(t, vUv + vec2(0.5, 0.5) * px).a, sw = texture2D(t, vUv + vec2(-0.5, -0.5) * px).a, se = texture2D(t, vUv + vec2(0.5, -0.5) * px).a;
+        float lo = min(m.a, min(min(nw, ne), min(sw, se))), hi = max(m.a, max(max(nw, ne), max(sw, se)));
+        if (hi - lo < max(0.03, hi * 0.09)) { gl_FragColor = vec4(m.rgb, 1.0); return; }
+        vec2 d = vec2(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se)); float r = max((nw + ne + sw + se) * 0.03125, 0.0078);
+        d = clamp(d / (min(abs(d.x), abs(d.y)) + r), -8.0, 8.0) * px;
+        vec3 a = 0.5 * (textureLod(t, vUv - d / 6.0, 0.0).rgb + textureLod(t, vUv + d / 6.0, 0.0).rgb), b = a * 0.5 + 0.25 * (textureLod(t, vUv - d * 0.5, 0.0).rgb + textureLod(t, vUv + d * 0.5, 0.0).rgb);
+        float l = dot(b, vec3(0.3, 0.59, 0.11)); gl_FragColor = vec4(l < lo || l > hi ? a : b, 1.0);
       }`);
     this.fsq = new FullScreenQuad(this.final); this.dyn = 1; this.ft = 16; this.setQuality('orta');
   }
@@ -41,15 +52,19 @@ export class Renderer {
     const s = this.q.scale * this.dyn * Math.min(pr, Math.sqrt(2560 * 1440 / (cw * ch))), w = Math.max(320, Math.round(cw * s)), h = Math.max(180, Math.round(ch * s));
     if (w === this.w && h === this.h) return;
     this.w = w; this.h = h; this.r.setSize(w, h, false);
-    for (const k of ['rt', 'a1', 'a2', 'c1', 'c2']) this[k]?.dispose();
-    const o = { type: THREE.HalfFloatType, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
+    for (const k of ['rt', 'a1', 'a2', 'c1', 'c2', 'ldr']) this[k]?.dispose();
+    const o = { type: THREE.UnsignedInt101111Type, format: THREE.RGBFormat, depthBuffer: false, // R11G11B10: yarı bellek trafiği
+      magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter };
     this.rt = new THREE.WebGLRenderTarget(w, h, { ...o, depthBuffer: true, samples: this.q.msaa }); this.rt.depthTexture = null;
+    this.ldr = this.q.fxaa ? new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter }) : null;
     const q = d => [Math.max(8, w / d | 0), Math.max(8, h / d | 0)];
     this.a1 = new THREE.WebGLRenderTarget(...q(4), o); this.a2 = new THREE.WebGLRenderTarget(...q(4), o); this.c1 = new THREE.WebGLRenderTarget(...q(16), o); this.c2 = new THREE.WebGLRenderTarget(...q(16), o);
   }
   // Kare süresine göre çözünürlüğü ayarla (zayıf ekran kartları için)
   adapt(dt) {
     this.ft += (Math.min(dt, 0.1) * 1000 - this.ft) * 0.04; this.cool = (this.cool || 0) - dt; if (this.cool > 0) return;
+    // En düşük çözünürlükte bile yavaşsa bir alt kaliteye geçilmesini iste
+    if (this.ft > 24 && this.dyn <= 0.6) { this.slow = (this.slow || 0) + 1; this.cool = 1.5; if (this.slow >= 3) { this.slow = 0; this.onSlow?.(); } return; } this.slow = 0;
     if (this.ft > 21 && this.dyn > 0.55) { this.dyn = Math.max(0.55, this.dyn - 0.08); this.cool = 1.5; this.resize(); }
     else if (this.ft < 17.2 && this.dyn < 1) { this.dyn = Math.min(1, this.dyn + 0.04); this.cool = 5; this.resize(); }
   }
@@ -64,6 +79,6 @@ export class Renderer {
       F.b1.value = this.a1.texture; F.b2.value = this.c1.texture; F.bloom.value = 0.75;
     }
     F.vig.value = fx.vig || 0; F.red.value = fx.red || 0; F.gray.value = fx.gray || 0; F.time.value = (F.time.value + 0.37) % 7;
-    this.pass(this.final, null);
+    this.pass(this.final, this.ldr); if (this.ldr) { this.fxaa.uniforms.t.value = this.ldr.texture; this.fxaa.uniforms.px.value.set(1 / this.w, 1 / this.h); this.pass(this.fxaa, null); }
   }
 }

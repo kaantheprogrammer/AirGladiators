@@ -14,7 +14,7 @@ import { TICK } from '../shared/flight.js';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = +process.env.PORT || 3000, MAX_ROOMS = +process.env.MAX_ROOMS || 40;
 const MOUNTS = [['/shared/', path.join(ROOT, 'shared')], ['/data/', path.join(ROOT, 'data')], ['/vendor/three/', path.join(ROOT, 'node_modules', 'three')], ['/', path.join(ROOT, 'client')]];
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.gz': 'application/octet-stream' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.gz': 'application/octet-stream' };
 const fileCache = new Map();
 
 const server = http.createServer(async (req, res) => {

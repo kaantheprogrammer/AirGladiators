@@ -1,13 +1,13 @@
 // Klavye, fare ve oyun kolu. Tuşlar fiziksel konuma göredir; Q/F Türkçe klavyede de aynı yerdedir.
 export const KEYS = [
   ['W / S', 'Burun aşağı / yukarı'], ['A / D', 'Sola / sağa dön'], ['Q / E', 'İstikamet dümeni'], ['Shift', 'Art yakıcı'], ['C', 'Hava freni'],
-  ['Boşluk, sol tık', 'Top'], ['F, sağ tık', 'Füze at (kilit gerekir)'], ['R, tekerlek', 'Silah değiştir'], ['T, orta tık', 'Hedef değiştir'], ['X', 'Fişek / çaf at'],
+  ['Boşluk, sol tık', 'Top'], ['F, sağ tık', 'Füze at (erken basarsan kilitlenince atılır)'], ['X', 'Fişek at (erken basarsan doğru anda atılır)'], ['T, orta tık', 'Başka hedef seç (normalde baktığın uçak seçilir)'], ['R, tekerlek', 'Başka füze seç (normalde mesafeye göre seçilir)'],
   ['V', 'Hedefe bak (basılı tut)'], ['B', 'Kamera değiştir'], ['H', 'Kolay / Usta uçuş'], ['Tab', 'Skor tablosu'], ['Esc', 'Menü'],
 ];
 export class Input {
   constructor(el) {
     this.k = new Set(); this.on = false; this.q = []; this.mouse = 0; this.invert = false; this.pad = null; this.padPrev = [];
-    const act = { KeyF: 'missile', Enter: 'missile', KeyR: 'weapon', KeyT: 'target', KeyX: 'flare', KeyG: 'flare', KeyB: 'camera', KeyH: 'assist' };
+    const act = { KeyF: 'missile', Enter: 'missile', KeyR: 'weapon', KeyT: 'target', KeyX: 'flare', KeyG: 'flare', KeyB: 'camera', KeyH: 'assist', KeyN: 'skip' };
     addEventListener('keydown', e => { if (!this.on || e.target.closest?.('input,select')) return; if (e.code === 'Escape') return; if (['Tab', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Slash', 'Quote'].includes(e.code) || (e.altKey && e.code !== 'F4')) e.preventDefault(); if (!e.repeat && act[e.code]) this.q.push(act[e.code]); this.k.add(e.code); });
     addEventListener('keyup', e => this.k.delete(e.code)); addEventListener('blur', () => { this.k.clear(); this.mouse = 0; });
     el.addEventListener('mousedown', e => { if (!this.on) return; e.preventDefault(); if (e.button === 0) this.mouse |= 1; if (e.button === 2) this.q.push('missile'); if (e.button === 1) this.q.push('target'); });

@@ -1,0 +1,8 @@
+{
+  "name": "air-gladiators-plane-baker",
+  "private": true,
+  "type": "module",
+  "description": "Uçak modellerini ve kaplama dokularını üretir. Oyunu çalıştırmak için gerekmez.",
+  "scripts": { "bake": "node bake.mjs" },
+  "dependencies": { "@napi-rs/canvas": "^0.1.80", "meshoptimizer": "^0.25.0", "three": "^0.188.0", "three-mesh-bvh": "^0.9.1" }
+}

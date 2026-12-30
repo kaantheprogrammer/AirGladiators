@@ -50,7 +50,7 @@ export function encodeSnapshot(tick, me, planes, missiles) {
   d.setUint8(o, planes.length); d.setUint8(o + 1, missiles.length); o += 2;
   for (const p of planes) {
     const s = p.flight;
-    d.setUint8(o, p.id); d.setUint8(o + 1, (p.alive ? PF.ALIVE : 0) | (p.firing ? PF.GUN : 0) | (s.gc > 0 ? PF.GCAS : 0));
+    d.setUint8(o, p.id); d.setUint8(o + 1, (p.alive ? PF.ALIVE : 0) | (p.firing ? PF.GUN : 0) | (s.gc > 0 ? PF.GCAS : 0) | (me && p !== me && p.alive && p.lockTarget === me.id && p.lock > 0.3 ? PF.LOCKING : 0));
     d.setUint8(o + 2, Math.max(0, Math.ceil(p.hp))); d.setUint8(o + 3, s.th * 255);
     d.setFloat32(o + 4, s.p.x, true); d.setFloat32(o + 8, s.p.y, true); d.setFloat32(o + 12, s.p.z, true);
     d.setInt16(o + 16, q16(s.q.x, 32767), true); d.setInt16(o + 18, q16(s.q.y, 32767), true); d.setInt16(o + 20, q16(s.q.z, 32767), true); d.setInt16(o + 22, q16(s.q.w, 32767), true);
@@ -83,7 +83,7 @@ export function decodeSnapshot(ab) {
   for (let i = 0; i < np; i++, o += P_SIZE) {
     const fl = d.getUint8(o + 1);
     s.planes.push({
-      id: d.getUint8(o), alive: !!(fl & PF.ALIVE), firing: !!(fl & PF.GUN), hp: d.getUint8(o + 2), th: d.getUint8(o + 3) / 255,
+      id: d.getUint8(o), alive: !!(fl & PF.ALIVE), firing: !!(fl & PF.GUN), locking: !!(fl & PF.LOCKING), hp: d.getUint8(o + 2), th: d.getUint8(o + 3) / 255,
       p: { x: f(o + 4), y: f(o + 8), z: f(o + 12) }, q: { x: i16(o + 16, 32767), y: i16(o + 18, 32767), z: i16(o + 20, 32767), w: i16(o + 22, 32767) },
       v: { x: i16(o + 24, 40), y: i16(o + 26, 40), z: i16(o + 28, 40) }, mask: d.getUint16(o + 30, true), g: d.getInt8(o + 32) / 8, epoch: d.getUint8(o + 33),
     });

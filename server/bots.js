@@ -2,13 +2,14 @@
 import { clamp, dot, sub, norm, len, mad, mul, cross, qFwd, qUp, qRight, interceptTime, dist, DEG } from '../shared/math.js';
 import { AIRCRAFT, countWeapon, gunOf, fullMask } from '../shared/aircraft.js';
 import { WEAPONS, BULLET_LIFE } from '../shared/weapons.js';
-import { lockRange } from '../shared/missile.js';
+import { lockRange, timeToImpact, FLARE_WINDOW } from '../shared/missile.js';
 import { PLAY_RADIUS } from '../shared/maps.js';
+import { BOT_FIRE } from '../shared/rules.js';
 
 const SKILL = {
-  acemi: { pull: 0.55, react: 1.3, flare: 0.35, aim: 2.6, hold: 2.6, gun: 420, thr: 0.5 },
-  normal: { pull: 0.8, react: 0.7, flare: 0.65, aim: 1.5, hold: 1.2, gun: 750, thr: 0.85 },
-  usta: { pull: 1, react: 0.3, flare: 0.92, aim: 0.8, hold: 0.35, gun: 850, thr: 1 },
+  acemi: { pull: 0.55, react: 1.3, flare: 0.25, aim: 2.6, hold: 2.6, gun: 420, thr: 0.5 },
+  normal: { pull: 0.8, react: 0.7, flare: 0.5, aim: 1.5, hold: 1.2, gun: 750, thr: 0.85 },
+  usta: { pull: 1, react: 0.3, flare: 0.8, aim: 0.8, hold: 0.35, gun: 850, thr: 1 },
 };
 export function botReset(b) { b.ai = { tgt: -1, next: 0, way: null, lockT: 0, warn: 0, side: Math.random() < 0.5 ? 1 : -1, ox: 0, oy: 0, extend: 0 }; b.input = { pitch: 0, roll: 0, yaw: 0, thr: 0, btn: 0, wpn: 0, tgt: 255, fire: b.ackFire, flare: b.ackFlare, view: 0 }; }
 
@@ -23,16 +24,18 @@ export function botThink(room, b) {
   // En yakın tehdit füzesi
   let th = null, thD = 1e9;
   for (const m of room.missiles) if (m.target === b.id && !m.decoy && m.lost < 0.5) { const d = dist(m.p, s.p); if (d < thD) { thD = d; th = m; } }
+  // Her yeni füze için bir kez karar: fark edip kaçacak mı, fişeği ne zaman atacak?
+  if (th && ai.mis !== th.id) { ai.mis = th.id; ai.dodge = Math.random() < BOT_FIRE[room.settings.level].dodge; ai.flareAt = Math.random() < S.flare ? 0.8 + Math.random() * (FLARE_WINDOW - 0.8) : 0; }
   if (th) ai.warn++; else ai.warn = 0;
 
   const empty = !b.weapons.some(w => countWeapon(b.lastLoadout, b.mask, w)) && b.ammo < 40;
-  if (th && ai.warn > S.react * 60 && thD < 4200) {
+  if (th && ai.dodge && ai.warn > S.react * 60 && thD < 4200) {
     // Füzeyi yanına al, sonra sert kır ve fişek at
     const l = norm(sub(th.p, s.p));
     let side = norm(cross(l, { x: 0, y: 1, z: 0 })); if (dot(side, f) < 0) side = mul(side, -1);
     dir = thD > 1300 ? norm({ x: side.x, y: side.y - 0.15, z: side.z }) : norm(mad(u, l, 0.4));
     pullMax = Math.max(S.pull, 0.75); thr = 1;
-    if (thD < 2300 && T >= b.nextFlare && b.flares > 0 && T % 20 === 0 && Math.random() < S.flare * 0.6) i.flare = (i.flare + 1) & 255;
+    if (ai.flareAt && T >= b.nextFlare && b.flares > 0 && timeToImpact(th.p, th.v, s.p, s.v) < ai.flareAt) { i.flare = (i.flare + 1) & 255; ai.flareAt -= 0.8; }
   } else if (empty && !room.isDuel) {
     const base = room.bases.slice().sort((p, q) => Math.hypot(p.x - s.p.x, p.z - s.p.z) - Math.hypot(q.x - s.p.x, q.z - s.p.z))[0];
     const d = Math.hypot(base.x - s.p.x, base.z - s.p.z), a = b.resupply > 0 || d < 1500 ? T / 200 : 0;
@@ -54,7 +57,8 @@ export function botThink(room, b) {
       ai.lockT++;
       const W = WEAPONS[b.weapons[i.wpn]], inAir = room.missiles.filter(m => m.owner === b.id && m.target === tgt.id && !m.decoy && m.lost < 0.5).length;
       const good = W && (R > 700 || off < 12) && R < W.range * (W.type === 'IR' ? 0.75 : 0.8);
-      if (good && ai.lockT > S.hold * 60 && inAir < (S.hold < 0.5 ? 2 : 1) && T >= b.nextFire) { i.fire = (i.fire + 1) & 255; ai.lockT = -60 * S.hold; }
+      const F = BOT_FIRE[room.settings.level], fair = tgt.bot || ((tgt.shotAt ?? -1e9) + F.gap * 60 < T && room.missiles.filter(m => m.target === tgt.id && !m.decoy && m.lost < 0.5).length < F.max);
+      if (good && fair && ai.lockT > S.hold * 60 && inAir < (S.hold < 0.5 ? 2 : 1) && T >= b.nextFire) { i.fire = (i.fire + 1) & 255; ai.lockT = -60 * S.hold; }
     } else if (ai.lockT > 0) ai.lockT = 0;
   } else {
     if (!ai.way || Math.hypot(ai.way.x - s.p.x, ai.way.z - s.p.z) < 1500) { const a = Math.random() * 6.28, d = Math.random() * 9000; ai.way = { x: Math.cos(a) * d, z: Math.sin(a) * d }; }

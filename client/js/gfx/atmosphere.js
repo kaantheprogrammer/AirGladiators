@@ -45,8 +45,8 @@ vec3 applyHaze(vec3 col, vec3 p) {
 export class Sky {
   constructor(noise, env = false) { // env: yansıma haritası için ufkun altına zemin rengi koyar
     const mat = new THREE.ShaderMaterial({
-      uniforms: { ...atmoUniforms, tNoise: { value: noise }, uDisc: { value: env ? 0 : 1 }, uGnd: { value: env ? 1 : 0 } }, depthWrite: false, depthTest: false, side: THREE.BackSide,
-      vertexShader: `varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0); }`,
+      uniforms: { ...atmoUniforms, tNoise: { value: noise }, uDisc: { value: env ? 0 : 1 }, uGnd: { value: env ? 1 : 0 } }, depthWrite: false, side: THREE.BackSide,
+      vertexShader: `varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * vec4(mat3(viewMatrix) * position * 100.0, 1.0); gl_Position.z = gl_Position.w * 0.9999999; }`,
       fragmentShader: ATMO_GLSL + /* glsl */`
         uniform sampler2D tNoise; uniform float uDisc, uGnd; varying vec3 vD;
         void main() {
@@ -66,7 +66,7 @@ export class Sky {
         }`,
     });
     this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), mat);
-    this.mesh.frustumCulled = false; this.mesh.renderOrder = -100;
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 100; // en son, yalnız boş kalan pikseller
   }
 }
 

@@ -25,7 +25,7 @@ export class Effects {
           if (vAdd > 0.5) { float a = (vAdd > 1.5 ? pow(max(1.0 - r, 0.0), 2.2) : t.a * t.r * 1.3) * vC.a; gl_FragColor = vec4(vC.rgb * a, 0.0); }
           else { float a = t.a * vC.a; if (a < 0.003) discard; vec3 c = vC.rgb * (uSunCol * 0.36 * (0.6 + 0.6 * t.r) + uAmb * 0.42); gl_FragColor = vec4(applyHaze(c, vW) * a, a); } }`,
     }));
-    m.frustumCulled = false; m.renderOrder = 10; this.group.add(m);
+    m.frustumCulled = false; m.renderOrder = 10; this.group.add(m); this.pm = m; this.top = 0; this.until = -1;
     // --- İzli mermiler
     const tg = this.tg = new THREE.InstancedBufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 1, 1, 0, -1, 1, 0], 3)); tg.setIndex([0, 1, 2, 0, 2, 3]);
     this.ta = new THREE.InstancedBufferAttribute(new Float32Array(TR * 3), 3); this.tb = new THREE.InstancedBufferAttribute(new Float32Array(TR * 3), 3); this.ta.setUsage(THREE.DynamicDrawUsage); this.tb.setUsage(THREE.DynamicDrawUsage); tg.setAttribute('aP', this.ta); tg.setAttribute('aQ', this.tb); tg.instanceCount = 0;
@@ -40,11 +40,11 @@ export class Effects {
     const rm = new THREE.Mesh(rg, new THREE.ShaderMaterial({ uniforms: atmoUniforms, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
       vertexShader: ATMO_GLSL + `attribute vec4 aT; varying float vA, vS; varying vec3 vW; void main(){ vec4 m = viewMatrix * vec4(position, 1.0); vec3 t = mat3(viewMatrix) * aT.xyz; vec2 d = normalize(t.xy + 1e-5); float s = sign(aT.w), a = abs(aT.w) - 1.0; m.xy += vec2(-d.y, d.x) * s * (0.10 + (1.0 - a) * 0.55); vA = a; vS = s; vW = position; gl_Position = projectionMatrix * m; }`,
       fragmentShader: ATMO_GLSL + `varying float vA, vS; varying vec3 vW; void main(){ float a = vA * vA * 0.55 * (1.0 - vS * vS); if (a < 0.003) discard; gl_FragColor = vec4(applyHaze(uSunCol * 0.27 + uAmb * 0.45, vW) * a, a); }` }));
-    rm.frustumCulled = false; rm.renderOrder = 9; this.group.add(rm);
+    rm.frustumCulled = false; rm.renderOrder = 9; this.group.add(rm); this.rm = rm;
   }
   // add: 0 duman, 1 ateş (dokulu, toplamalı), 2 yumuşak parıltı
   emit(x, y, z, vx, vy, vz, life, s0, s1, r, g, b, a, add = 0) {
-    const i = this.head, [A, B, C, D] = this.at.map(q => q.array), k = i * 4; this.head = (i + 1) % CAP; this.wrote = (this.wrote || 0) + 1;
+    const i = this.head, [A, B, C, D] = this.at.map(q => q.array), k = i * 4; this.head = (i + 1) % CAP; this.wrote = (this.wrote || 0) + 1; if (i >= this.top) this.top = i + 1; if (this.now + life > this.until) this.until = this.now + life;
     A[k] = x; A[k + 1] = y; A[k + 2] = z; A[k + 3] = this.now; B[k] = vx; B[k + 1] = vy; B[k + 2] = vz; B[k + 3] = life; C[k] = s0; C[k + 1] = s1; C[k + 2] = Math.random() * 6.28; C[k + 3] = add; D[k] = r; D[k + 1] = g; D[k + 2] = b; D[k + 3] = a;
   }
   explosion(p, s = 1, v = { x: 0, y: 0, z: 0 }) {
@@ -79,12 +79,14 @@ export class Effects {
     this.tg.instanceCount = n; if (n) { this.ta.needsUpdate = this.tb.needsUpdate = true; }
     // Şeritler
     const P = this.rp.array, T = this.rt.array;
-    for (let r = 0; r < RIB; r++) { const R = this.rib[r]; if (R.key !== null && (R.idle += dt) > 1.6) R.key = null; let lx = 0, ly = 0, lz = 0;
-      for (let i = 0; i < RPT; i++) { const o = (r * RPT + i) * 2, live = R.key !== null && i < R.n, q = Math.min(i, Math.max(0, R.n - 1)) * 5; let a = 0; if (live) { a = Math.max(0, 1 - (this.now - R.pts[q + 3]) / 1.5) * R.pts[q + 4]; const j = Math.min(i + 1, R.n - 1) * 5, h = Math.max(i - 1, 0) * 5; lx = R.pts[h] - R.pts[j]; ly = R.pts[h + 1] - R.pts[j + 1]; lz = R.pts[h + 2] - R.pts[j + 2]; }
+    let live0 = 0; // yalnız etkin şeritler yazılır ve çizilir
+    for (let r = 0; r < RIB; r++) { const R = this.rib[r]; if (R.key !== null && (R.idle += dt) > 1.6) R.key = null; if (R.key === null || R.n < 2) continue; let lx = 0, ly = 0, lz = 0; const slot = live0++;
+      for (let i = 0; i < RPT; i++) { const o = (slot * RPT + i) * 2, live = i < R.n, q = Math.min(i, Math.max(0, R.n - 1)) * 5; let a = 0; if (live) { a = Math.max(0, 1 - (this.now - R.pts[q + 3]) / 1.5) * R.pts[q + 4]; const j = Math.min(i + 1, R.n - 1) * 5, h = Math.max(i - 1, 0) * 5; lx = R.pts[h] - R.pts[j]; ly = R.pts[h + 1] - R.pts[j + 1]; lz = R.pts[h + 2] - R.pts[j + 2]; }
         for (let s = 0; s < 2; s++) { const k = (o + s) * 3, t = (o + s) * 4; P[k] = R.pts[q]; P[k + 1] = R.pts[q + 1]; P[k + 2] = R.pts[q + 2]; T[t] = lx; T[t + 1] = ly; T[t + 2] = lz; T[t + 3] = (s ? 1 : -1) * (1 + a); } } }
-    this.rp.needsUpdate = this.rt.needsUpdate = true;
+    this.rm.visible = live0 > 0; if (live0) { this.rg.setDrawRange(0, live0 * (RPT - 1) * 6); for (const [a, s] of [[this.rp, 3], [this.rt, 4]]) { a.clearUpdateRanges(); a.addUpdateRange(0, live0 * RPT * 2 * s); a.needsUpdate = true; } }
     // Yeni parçacıkları GPU'ya gönder
     if (this.wrote) { const w = Math.min(this.wrote, CAP), s = (this.head - w + CAP) % CAP; for (const a of this.at) { a.clearUpdateRanges(); if (s + w <= CAP) a.addUpdateRange(s * 4, w * 4); else { a.addUpdateRange(s * 4, (CAP - s) * 4); a.addUpdateRange(0, (s + w - CAP) * 4); } a.needsUpdate = true; } this.wrote = 0; }
+    this.pm.visible = this.now < this.until; this.pg.instanceCount = this.top; if (!this.pm.visible) this.head = this.top = 0;
   }
-  clear() { this.at[0].array.fill(-1e6); for (const a of this.at) { a.clearUpdateRanges(); a.needsUpdate = true; } this.wrote = 0; this.flares = []; this.bullets = []; for (const r of this.rib) r.key = null; }
+  clear() { this.at[0].array.fill(-1e6); for (const a of this.at) { a.clearUpdateRanges(); a.needsUpdate = true; } this.wrote = this.head = this.top = 0; this.until = -1; this.flares = []; this.bullets = []; for (const r of this.rib) r.key = null; }
 }

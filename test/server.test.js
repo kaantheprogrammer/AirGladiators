@@ -31,7 +31,7 @@ test('sayfa, davet bağlantısı ve dosyalar sunulur; proje dışına çıkılam
 test('iki oyuncu kodla aynı odada buluşur, maç başlar ve ikisine de görüntü akar', async () => {
   const a = await client(), b = await client();
   a.send({ t: 'create', name: 'Ali', settings: { mode: 'team', fill: 4 }, plane: 'kaan' }); await a.until(c => c.room);
-  b.send({ t: 'join', code: a.room.code.toLowerCase(), name: '  Ayşe\u0000 ', plane: 'f22' }); await a.until(c => c.room.players.length === 2); await b.until(c => c.room);
+  b.send({ t: 'join', code: a.room.code.toLowerCase(), name: '  Ayşe\u0000 ', plane: 'f22' }); await a.until(c => c.room.players[1]?.plane === 'f22'); await b.until(c => c.room);
   assert.deepEqual(a.room.players.map(p => [p.name, p.plane]), [['Ali', 'kaan'], ['Ayşe', 'f22']]);
   b.send({ t: 'start' }); b.send({ t: 'settings', settings: { map: 'kackar' } }); await new Promise(r => setTimeout(r, 200));
   assert.equal(a.room.state, 'lobby', 'yalnız ev sahibi başlatır'); assert.equal(a.room.settings.map, 'ege');

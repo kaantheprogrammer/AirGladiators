@@ -1,5 +1,5 @@
 // Uçuş modeli. Sunucu da istemci tahmini de AYNI fonksiyonu çalıştırır; yan etkisi yoktur, yalnızca s'yi günceller.
-import { clamp, sat, smoothstep, wrapPi, qRight, qUp, qFwd, qIntegrate, DEG } from './math.js';
+import { clamp, sat, len, smoothstep, wrapPi, qRight, qUp, qFwd, qIntegrate, DEG } from './math.js';
 import { PLAY_RADIUS, CEILING } from './maps.js';
 
 export const TICK = 60, DT = 1 / TICK;
@@ -33,7 +33,9 @@ export function stepFlight(s, inp, sp, dt, ground) {
   // Klavye için yumuşatılmış çubuk
   const ramp = (c, t, up, dn) => { const k = (Math.abs(t) > Math.abs(c) && t * c >= 0 ? up : dn) * dt; return c + clamp(t - c, -k, k); };
   s.sp = ramp(s.sp, iy, 4.2, 7); s.sr = ramp(s.sr, ix, 4.6, 8); s.sy = ramp(s.sy, iyaw, 4, 7);
-  const tt = inp.thr >= 0 ? CRUISE + (1 - CRUISE) * inp.thr : CRUISE * (1 + inp.thr);
+  // Kolay uçuşta gaza dokunulmazsa hız kendiliğinden korunur; yavaşlayan uçak dönemez
+  const hold = inp.assist && inp.thr === 0 ? (AB - 0.02 - CRUISE) * sat((225 - len(s.v)) / 45) : 0;
+  const tt = inp.thr >= 0 ? CRUISE + (1 - CRUISE) * inp.thr + hold : CRUISE * (1 + inp.thr);
   s.th += clamp(tt - s.th, -1.1 * dt, 0.95 * dt);
 
   let V = Math.hypot(s.v.x, s.v.y, s.v.z) || 1;

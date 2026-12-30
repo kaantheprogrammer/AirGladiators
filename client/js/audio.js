@@ -16,7 +16,7 @@ export class Audio {
   setVolume(v) { this.vol = v; if (this.c) this.out.gain.setTargetAtTime(v, this.c.currentTime, 0.05); }
   set(p, v, t = 0.08) { p.setTargetAtTime(v, this.c.currentTime, t); }
   // Her karede: gaz, hız (m/s), top ateşi, kilit durumu, tehdit mesafesi, en yakın uçak
-  frame({ on, th = 0, speed = 0, gun = false, lock = 0, ir = false, threat = 0, near = 1e9, stall = false }) {
+  frame({ on, th = 0, speed = 0, gun = false, lock = 0, ir = false, threat = 0, hot = false, warn = false, near = 1e9, stall = false }) {
     if (!this.c) return; const ab = Math.max(0, (th - 0.8) / 0.2), k = on ? 1 : 0;
     this.set(this.eng.g.gain, k * (0.10 + th * 0.17)); this.set(this.eng.fl.frequency, 260 + th * 520); this.set(this.rumble.g.gain, k * (0.18 + th * 0.35 + ab * 0.75)); this.set(this.rumble.fl.frequency, 80 + ab * 90);
     this.set(this.wind.g.gain, k * Math.min(0.10, speed * speed * 0.0000007)); this.set(this.whineG.gain, k * 0.012 * (0.4 + th)); this.set(this.whine.frequency, 700 + th * 900);
@@ -25,7 +25,7 @@ export class Audio {
     // Uyarı tonu: tehdit > kilit > stall
     const t = this.c.currentTime; if (t < this.beep) return; let f = 0, len = 0, gap = 0.05, v = 0.05;
     if (!on) { this.beep = t + 0.1; return; }
-    if (threat) { f = 1480; len = 0.05; gap = 0.04 + Math.min(0.32, threat / 9000); v = 0.085; } else if (lock >= 1) { f = ir ? 1050 : 880; len = 0.2; gap = 0; v = 0.035; } else if (lock > 0.02) { f = ir ? 620 : 700; len = 0.05; gap = 0.13; v = 0.03; } else if (stall) { f = 320; len = 0.12; gap = 0.12; v = 0.06; }
+    if (threat) { f = hot ? 1980 : 1320; len = 0.05; gap = hot ? 0.035 : 0.12 + Math.min(0.3, threat / 9000); v = 0.085; } else if (lock >= 1) { f = ir ? 1050 : 880; len = 0.2; gap = 0; v = 0.035; } else if (lock > 0.02) { f = ir ? 620 : 700; len = 0.05; gap = 0.13; v = 0.03; } else if (warn) { f = 440; len = 0.09; gap = 0.42; v = 0.05; } else if (stall) { f = 320; len = 0.12; gap = 0.12; v = 0.06; }
     if (f) { this.tone.frequency.setValueAtTime(f, t); this.toneG.gain.setValueAtTime(v, t); if (gap) this.toneG.gain.setValueAtTime(0, t + len); this.beep = t + len + gap - (gap ? 0 : 0.03); } else { this.toneG.gain.setValueAtTime(0, t); this.beep = t + 0.05; }
   }
   burst({ type = 'lowpass', f0 = 800, f1 = 60, dur = 1, gain = 0.6, q = 0.7, delay = 0, pan = 0 }) {

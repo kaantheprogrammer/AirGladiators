@@ -4,16 +4,17 @@ import { Sky, makeNoiseTexture, setTimeOfDay, atmoUniforms } from './gfx/atmosph
 import { Terrain } from './gfx/terrain.js';
 import { Clouds } from './gfx/clouds.js';
 import { Scenery } from './gfx/scenery.js';
-import { PlaneModel, initAircraftAssets, makeMissileMesh } from './gfx/aircraft.js';
+import { PlaneModel, initAircraftAssets, loadPlanes, makeMissileMesh } from './gfx/aircraft.js';
 import { Effects } from './gfx/effects.js';
 import { HUD_COLORS as HC } from './hud.js';
 import { MAPS } from '/shared/maps.js';
 import { AIRCRAFT, flightSpec, weaponList, countWeapon, fullMask, gunOf, hardpointPos } from '/shared/aircraft.js';
 import { WEAPONS, BULLET_LIFE } from '/shared/weapons.js';
 import { stepFlight, copyFlight, DT } from '/shared/flight.js';
-import { lockRange } from '/shared/missile.js';
+import { lockRange, timeToImpact, FLARE_WINDOW } from '/shared/missile.js';
+import { chooseTarget, chooseWeapon, lockProblem, shotAdvice } from '/shared/targeting.js';
 import { encodeInputs, quantize, BTN } from '/shared/protocol.js';
-import { RULES } from '/shared/rules.js';
+import { RULES, LESSONS } from '/shared/rules.js';
 import { clamp, lerp, smoothstep, sub, mad, dot, len, norm, dist, cross, mul, add, qFwd, qUp, qRight, qRot, qSlerp, interceptTime, DEG } from '/shared/math.js';
 
 const tq = new THREE.Quaternion(), tm = new THREE.Matrix4(), tv = new THREE.Vector3();
@@ -22,12 +23,12 @@ const CAUSE = { gun: 'TOP', crash: 'YERE ÇAKILDI', ram: 'ÇARPIŞMA' };
 export class Game {
   constructor(R, net, audio, input, hud) {
     Object.assign(this, { R, net, audio, input, hud }); this.scene = new THREE.Scene(); this.cam = new THREE.PerspectiveCamera(60, 1, 2, 190000);
-    const noise = this.noise = makeNoiseTexture(); initAircraftAssets(noise);
+    const noise = this.noise = makeNoiseTexture(); initAircraftAssets(noise, R.r);
     this.sky = new Sky(noise); this.terrain = new Terrain(R.r, noise); this.clouds = new Clouds(); this.scenery = new Scenery(this.terrain); this.fx = new Effects(this.clouds.tex);
-    this.scene.add(this.sky.mesh, this.terrain.mesh, this.scenery.group, this.clouds.mesh, this.fx.group); this.scene.environmentIntensity = 1.05;
+    this.scene.add(this.sky.mesh, this.terrain.mesh, this.scenery.group, this.clouds.mesh, this.fx.group); this.scene.environmentIntensity = 1.45;
     this.sun = new THREE.DirectionalLight(0xffffff, 1.65); this.sun.castShadow = true; Object.assign(this.sun.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 1, far: 130 }); this.sun.shadow.bias = -0.0008; this.sun.shadow.normalBias = 0.03; this.scene.add(this.sun, this.sun.target);
     this.pm = new THREE.PMREMGenerator(R.r); this.envScene = new THREE.Scene(); this.envScene.add(new Sky(noise, true).mesh);
-    this.mode = 'menu'; this.planes = new Map(); this.missiles = new Map(); this.assist = true; this.view = 0; this.shake = 0; this.orbit = { az: 0.75, el: 0.2, auto: true, d: 1 }; this.menuT = Math.random() * 100;
+    this.mode = 'menu'; this.planes = new Map(); this.missiles = new Map(); this.assist = true; this.tips = true; this.view = 0; this.shake = 0; this.orbit = { az: 0.75, el: 0.2, auto: true, d: 1 }; this.menuT = Math.random() * 100;
     this.ground = (x, z) => this.terrain.field ? this.terrain.field.ground(x, z) : 0; this.applyQuality(); this.reset();
   }
   applyQuality() { const q = this.R.q; this.terrain.lodScale = q.lod; this.terrain.uniforms.uDetail.value = q.detail; this.scenery.setQuality(q); if (q.shadow) { this.sun.shadow.mapSize.set(q.shadow, q.shadow); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; } this.scene.traverse(o => { if (o.material) o.material.needsUpdate = true; }); }
@@ -39,11 +40,18 @@ export class Game {
       const M = MAPS[map], meta = await (await fetch(`/data/maps/${map}.json`)).json(); if (this.worldKey !== key) return;
       const s = setTimeOfDay(time); this.sun.color.copy(s.color); this.sunDir = s.dir;
       const env = this.pm.fromScene(this.envScene, 0, 0.1, 1000); this.env?.dispose(); this.env = env; this.scene.environment = env.texture;
-      await this.terrain.load(M, s.dir, meta.bases); if (this.worldKey !== key) return;
-      this.terrain.uniforms.tCloud.value = this.clouds.build(M, this.terrain.field, this.R.q.clouds); this.scenery.build(M, this.terrain.field, meta.bases, this.R.q); this.map = M; this.worldReady = true;
+      await Promise.all([this.terrain.load(M, s.dir, meta.bases), loadPlanes()]); if (this.worldKey !== key) return;
+      this.terrain.uniforms.tCloud.value = this.clouds.build(M, this.terrain.field, this.R.q.clouds); this.scenery.build(M, this.terrain.field, meta.bases, this.R.q); this.map = M; await this.warmUp(); this.worldReady = true;
     };
     // Aynı anda iki harita yüklenmesin
     return this.worldP = (this.worldP || Promise.resolve()).catch(() => {}).then(() => this.worldKey === key ? run() : undefined).catch(e => { this.worldKey = null; throw e; });
+  }
+
+  // Maçta ilk kez görünecek her şeyi yükleme sırasında bir kez çiz: shader derlemesi oyun içinde takılma yapmasın
+  async warmUp() {
+    if (this.warm === this.R.qid) return; this.warm = this.R.qid; const r = this.R.r, W = this.warmGroup ||= (() => { const g = new THREE.Group(), a = new PlaneModel('f16', AIRCRAFT.f16.default, 0), b = new PlaneModel('typhoon', AIRCRAFT.typhoon.default, 1); a.update(1, 0, 0, .5, 1); b.setDistance(500); b.group.position.x = 25; g.add(a.group, b.group, makeMissileMesh('aim9x')); return g; })();
+    const c = this.cam, F = this.fx, vis = [F.pm.visible, F.rm.visible]; c.position.set(0, 4000, 0); c.rotation.set(-.2, 0, 0); c.updateMatrixWorld(); W.position.set(0, 3990, -60); W.visible = true; this.scene.add(W); F.pm.visible = F.rm.visible = true; F.pg.instanceCount = 1; F.tg.instanceCount = 1; this.placeSun(W.position); this.terrain.update(c); this.clouds.update(c); this.scenery.update(c);
+    try { r.setRenderTarget(this.R.rt); await r.compileAsync(this.scene, c); r.setRenderTarget(this.R.rt); r.render(this.scene, c); this.R.render(this.scene, c, {}); } finally { this.scene.remove(W); [F.pm.visible, F.rm.visible] = vis; F.pg.instanceCount = F.tg.instanceCount = 0; r.setRenderTarget(null); }
   }
 
   // --- Menü: seçili uçak gerçek arazinin üstünde uçar ------------------------------------
@@ -61,7 +69,7 @@ export class Game {
   // --- Maç durumu --------------------------------------------------------------------------
   reset() {
     for (const p of this.planes.values()) this.removePlane(p); this.planes.clear(); for (const m of this.missiles.values()) this.scene.remove(m.mesh); this.missiles.clear(); this.fx.clear();
-    Object.assign(this, { me: -1, self: null, pred: null, prev: null, epoch: -1, pending: [], seq: 0, acc: 0, rate: 1, snaps: [], latest: null, off: null, jit: 0, renderTick: 0, serverTick: 0, evq: [], target: 255, weapon: null, wlist: [], wsel: 0, fire: 0, flare: 0, err: { x: 0, y: 0, z: 0 }, threats: [], lead: null, room: null, killedBy: '', wrecks: [], camPos: null, camUp: { x: 0, y: 1, z: 0 }, camDir: null, nose: { x: 0, y: 0, z: -1 }, deadT: 0, spect: -1, needSupply: false, pullUp: false, gray: 0, red: 0, lastFire: 0 });
+    Object.assign(this, { me: -1, self: null, pred: null, prev: null, epoch: -1, pending: [], seq: 0, acc: 0, rate: 1, snaps: [], latest: null, off: null, jit: 0, renderTick: 0, serverTick: 0, evq: [], target: 255, weapon: null, wlist: [], wsel: 0, fire: 0, flare: 0, err: { x: 0, y: 0, z: 0 }, threats: [], lead: null, room: null, killedBy: '', wrecks: [], camPos: null, camUp: { x: 0, y: 1, z: 0 }, camDir: null, nose: { x: 0, y: 0, z: -1 }, deadT: 0, spect: -1, needSupply: false, pullUp: false, gray: 0, red: 0, lastFire: 0, manualT: 0, manualW: 0, wantFire: 0, wantFlare: 0, lockedBy: null, inbound: null, guiding: false, gunReady: false, hasMissile: true, aimAngles: null, problem: '', clearLine: true, better: 0 });
   }
   enter(room) { this.reset(); this.mode = 'play'; this.clearMenu(); this.setRoom(room); }
   leave() { this.reset(); this.mode = 'menu'; this.hud.clear(); this.menuDirty = true; }
@@ -69,7 +77,8 @@ export class Game {
     const old = this.room; this.room = r; this.me = r.you;
     for (const [id, p] of this.planes) if (!r.players.some(q => q.id === id)) { this.removePlane(p); this.planes.delete(id); }
     for (const q of r.players) if (q.fp) this.ensurePlane(q.id, q.fp, q.fl, r.settings.mode === 'team' ? q.team : -1);
-    if (old && old.state !== r.state && r.state === 'playing') this.hud.say('SAVAŞ!', HC.amber, 1300, 44);
+    if (old && old.state !== r.state && r.state === 'playing' && !r.lesson) this.hud.say('SAVAŞ!', HC.amber, 1300, 44);
+    if (r.lesson && old?.lesson && r.state === 'playing') { const d = r.lesson.s - old.lesson.s; if (d > 0) { this.audio.supply(); if (LESSONS[r.lesson.s].id === 'bitti') this.onLessonDone?.(); } else if (r.lesson.n > old.lesson.n) { this.audio.kill(); if (r.lesson.n >= LESSONS[r.lesson.s].goal) this.hud.say('TAMAM', HC.base, 1200, 40); } }
     if (old && old.state === 'playing' && (r.state === 'countdown' || r.state === 'ended')) { for (const m of this.missiles.values()) this.scene.remove(m.mesh); this.missiles.clear(); }
   }
   name(id) { return this.room?.players.find(p => p.id === id)?.name ?? '?'; }
@@ -148,7 +157,7 @@ export class Game {
     while (this.evq.length && this.evq[0].k <= this.renderTick) this.handle(this.evq.shift()); if (this.evq.length > 400) this.evq.splice(0, 200);
     this.updatePlanes(dt); this.updateMissiles(dt); this.updateWrecks(dt); this.pickTarget(); this.info(); this.camera(dt, inp);
     const me = this.self, live = me && me.alive && this.pred, ir = WEAPONS[this.weapon]?.type === 'IR'; let near = 1e9; for (const p of this.planes.values()) if (p !== me && p.alive) near = Math.min(near, this.distTo(p));
-    this.audio.frame({ on: this.room.state !== 'lobby' && !!live, th: me?.th || 0, speed: live ? len(this.pred.v) : 0, gun: live && this.gunOn, lock: live && s.lockTarget === this.target ? s.lock : 0, ir, threat: this.threats[0]?.d || 0, near, stall: live && this.pred.stall });
+    this.audio.frame({ on: this.room.state !== 'lobby' && !!live, th: me?.th || 0, speed: live ? len(this.pred.v) : 0, gun: live && this.gunOn, lock: live && s.lockTarget === this.target ? s.lock : 0, ir, threat: this.threats[0]?.d || 0, hot: (this.threats[0]?.tti ?? 99) <= FLARE_WINDOW, warn: this.lockedBy !== null, near, stall: live && this.pred.stall });
     this.red *= Math.exp(-dt * 2.2); const G = live ? clamp((this.pred.g - 7.2) / 2.2, 0, 1) : 0; this.gLoad = lerp(this.gLoad || 0, G, dt * .6); this.vig = this.gLoad * .75; this.gray = this.gLoad * .45;
   }
   interpolate() {
@@ -160,7 +169,7 @@ export class Game {
     for (const y of b.planes) {
       const p = this.planes.get(y.id); if (!p) continue; let x = A.get(y.id) || y; if (x.epoch !== y.epoch) x = y;
       if (y.id !== this.me) { p.p = pos(x, y); p.q = qSlerp(x.q, y.q, Math.min(1, k)); p.v = { x: lerp(x.v.x, y.v.x, Math.min(1, k)), y: lerp(x.v.y, y.v.y, Math.min(1, k)), z: lerp(x.v.z, y.v.z, Math.min(1, k)) }; p.th = y.th; p.g = y.g; p.firing = y.firing; p.alive = y.alive; } else p.alive = this.latest.self !== null;
-      p.hp = y.hp; p.mask = y.mask; p.epoch = y.epoch;
+      p.hp = y.hp; p.mask = y.mask; p.epoch = y.epoch; p.locking = y.locking;
     }
     const M = map(a.missiles), seen = new Set(), fresh = this.latest;
     for (const y of b.missiles) { seen.add(y.id); let m = this.missiles.get(y.id); const x = M.get(y.id) || y, np = pos(x, y);
@@ -171,16 +180,28 @@ export class Game {
   }
   actions() {
     for (const a of this.input.actions()) {
-      if (a === 'menu') { this.onMenu?.(); continue; }
+      if (a === 'menu') { this.onMenu?.(); continue; } if (a === 'skip') { if (this.room.lesson) this.net.send({ t: 'skip' }); continue; }
       if (a === 'camera') this.view = (this.view + 1) % 3; if (a === 'assist') { this.assist = !this.assist; this.hud.say(this.assist ? 'KOLAY UÇUŞ' : 'USTA UÇUŞ', HC.base, 1200, 26); this.onAssist?.(this.assist); }
       if (a === 'target') this.cycleTarget(); const s = this.latest; if (!this.pred || !s || this.room.state !== 'playing') continue;
-      if (a === 'weapon' && this.wlist.length) { for (let i = 0; i < this.wlist.length; i++) { this.wsel = (this.wsel + 1) % this.wlist.length; if (countWeapon(this.self.fl, s.mask, this.wlist[this.wsel])) break; } this.weapon = this.wlist[this.wsel]; this.audio.click(); }
-      if (a === 'flare') { if (s.flares > 0) this.flare = (this.flare + 1) & 255; else this.audio.deny(); }
-      if (a === 'missile') { const n = this.weapon && countWeapon(this.self.fl, s.mask, this.weapon); if (!n) { this.hud.say('FÜZE KALMADI', HC.amber, 900, 22); this.audio.deny(); } else if (s.lock < .97 || s.lockTarget !== this.target) { this.hud.say('KİLİT YOK', HC.amber, 800, 22); this.audio.deny(); } else if (performance.now() - this.lastFire > 550) { this.fire = (this.fire + 1) & 255; this.lastFire = performance.now(); } }
+      if (a === 'weapon' && this.wlist.length) { for (let i = 0; i < this.wlist.length; i++) { this.wsel = (this.wsel + 1) % this.wlist.length; if (countWeapon(this.self.fl, s.mask, this.wlist[this.wsel])) break; } this.weapon = this.wlist[this.wsel]; this.manualW = performance.now(); this.wantFire = 0; this.audio.click(); }
+      // Kolay uçuşta erken basılan X unutulmaz: fişek en etkili anda atılır. İkinci basış hemen atar.
+      if (a === 'flare') { const th = this.threats[0]; if (s.flares < 1) this.audio.deny(); else if (this.assist && th && th.tti > FLARE_WINDOW && !this.wantFlare) { this.wantFlare = performance.now(); this.audio.click(); } else this.dropFlare(); }
+      if (a === 'missile') {
+        const n = this.weapon && countWeapon(this.self.fl, s.mask, this.weapon), why = { hedef: 'HEDEF YOK', uzak: 'HEDEF UZAK, YAKLAŞ', aci: 'HEDEFİ ÖNÜNE AL', arazi: 'ARAYA DAĞ GİRİYOR' }[this.problem];
+        if (!n) { this.hud.say('FÜZE KALMADI', HC.amber, 1200, 24); this.audio.deny(); } else if (this.locked()) this.launch();
+        else { this.wantFire = performance.now(); if (why) { this.hud.say(why, HC.amber, 1400, 26); this.audio.deny(); } else this.audio.click(); }
+      }
     }
+    // Bekleyen komutlar: kilit tamamlanınca füze, doğru anda fişek
+    const now = performance.now(), th = this.threats[0];
+    if (this.wantFire) { if (this.locked()) this.launch(); else if (now - this.wantFire > 5000 || !this.pred) this.wantFire = 0; }
+    if (this.wantFlare) { if (!th || !this.pred) this.wantFlare = 0; else if (th.tti <= FLARE_WINDOW * .8) this.dropFlare(); }
     // Seçili füze bittiyse sıradakine geç
     const s = this.latest; if (s?.self && this.weapon && !countWeapon(this.self.fl, s.mask, this.weapon)) { const i = this.wlist.findIndex(w => countWeapon(this.self.fl, s.mask, w)); if (i >= 0) { this.wsel = i; this.weapon = this.wlist[i]; } }
   }
+  locked() { const s = this.latest; return s && s.lock >= .97 && s.lockTarget === this.target; }
+  launch() { this.wantFire = 0; if (performance.now() - this.lastFire > 650) { this.fire = (this.fire + 1) & 255; this.lastFire = performance.now(); } }
+  dropFlare() { this.wantFlare = 0; this.flare = (this.flare + 1) & 255; }
   stepSelf(dt, inp) {
     this.acc = Math.min(this.acc + dt * 60 * this.rate, 20); const out = []; this.gunOn = false;
     while (this.acc >= 1) {
@@ -203,11 +224,11 @@ export class Game {
     const e = g.spread, R = () => (Math.random() - .5) * 2 * e; this.fx.bullet(o, mad(p.v, { x: d.x + R(), y: d.y + R(), z: d.z + R() }, g.speed)); this.fx.emit(o.x + d.x, o.y + d.y, o.z + d.z, p.v.x, p.v.y, p.v.z, .04, 1.1, 1.8, 5, 3, 1.2, .9, 2);
   }
   updatePlanes(dt) {
-    const camp = this.cam.position;
+    const camp = this.cam.position, fr = this.terrain.fr, sph = this.sph ||= new THREE.Sphere(new THREE.Vector3(), 45);
     for (const p of this.planes.values()) {
-      const M = p.model; if (!M) continue; const vis = p.alive && !(p === this.self && this.view === 2 && !this.looking); M.group.visible = vis; if (!p.alive) continue;
+      const M = p.model; if (!M) continue; const vis = p.alive && !(p === this.self && this.view === 2 && !this.looking); sph.center.set(p.p.x, p.p.y, p.p.z); M.group.visible = vis && (p === this.self || fr.intersectsSphere(sph)); if (!p.alive) continue;
       M.group.position.set(p.p.x, p.p.y, p.p.z); M.group.quaternion.set(p.q.x, p.q.y, p.q.z, p.q.w); const d = dist(p.p, camp), hp = p.hp / AIRCRAFT[p.fp].hp;
-      M.setMask(p.mask); if (d > 2600) M.setDetail(false); const S = p === this.self ? this.pred : null; p.gs = lerp(p.gs || 0, S ? S.sp : clamp((p.g - 1) / 7, -.5, 1), Math.min(1, dt * 6)); M.update(p.th, p.gs, S ? S.sr : 0, hp < .45 ? 1 - hp : 0, dt);
+      M.setMask(p.mask); M.setDistance(d); M.setShadow(p === this.self || d < 45); const S = p === this.self ? this.pred : null; p.gs = lerp(p.gs || 0, S ? S.sp : clamp((p.g - 1) / 7, -.5, 1), Math.min(1, dt * 6)); M.update(p.th, p.gs, S ? S.sr : 0, hp < .45 ? 1 - hp : 0, dt);
       if (hp < .5 && d < 9000) this.fx.damageSmoke(p, p.p, p.v, dt, 1 - hp * 2); if (p !== this.self && p.firing && d < 4000) for (let i = 0; i < Math.min(4, Math.round(dt * 60)); i++) this.tracer(p);
       // Yüksek G'de kanat ucu buharı
       const on = d < 5000 ? smoothstep(4.6, 7.5, Math.abs(p.g)) : 0, sp = AIRCRAFT[p.fp].span / 2; for (const s of [0, 1]) { const w = add(p.p, qRot(p.q, { x: (s ? -1 : 1) * sp, y: 0, z: 2.6 })); this.fx.ribbon(p.id * 2 + s, w, on); }
@@ -220,9 +241,10 @@ export class Game {
     for (const m of this.missiles.values()) {
       m.t += dt; if (m.o) { const k = Math.exp(-dt * 2.2); m.o = mul(m.o, k); if (len(m.o) < .3) m.o = null; }
       const d = norm(m.v); m.mesh.position.set(m.p.x, m.p.y, m.p.z); tm.lookAt(tv.set(0, 0, 0), new THREE.Vector3(d.x, d.y, d.z), Math.abs(d.y) > .98 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0)); m.mesh.quaternion.setFromRotationMatrix(tm); m.mesh.visible = dist(m.p, this.cam.position) < 3000;
-      if (m.t > .12) this.fx.missileTrail(m, m.p, m.v, dt, m.burning, dist(m.p, this.cam.position) > 5000 ? .5 : 1); if (m.target === this.me && this.self?.alive) this.threats.push({ d: this.distTo(m), p: m.p });
+      if (m.t > .12) this.fx.missileTrail(m, m.p, m.v, dt, m.burning, dist(m.p, this.cam.position) > 5000 ? .5 : 1); const mine = m.target === this.me && this.self?.alive;
+      if (mine) { m.mine = true; this.threats.push({ d: this.distTo(m), p: m.p, tti: timeToImpact(m.p, m.v, this.self.p, this.self.v) }); } else if (m.mine && this.self?.alive) { m.mine = false; this.hud.say('FÜZE ŞAŞTI', HC.base, 1300, 30); this.audio.note(880, .16, .1); }
     }
-    this.threats.sort((a, b) => a.d - b.d);
+    this.threats.sort((a, b) => a.tti - b.tti);
   }
   updateWrecks(dt) {
     this.wrecks = this.wrecks.filter(w => { w.t += dt; w.v.y -= 9.8 * dt; const k = Math.exp(-dt * .25); w.v.x *= k; w.v.z *= k; w.p = mad(w.p, w.v, dt); const g = this.ground(w.p.x, w.p.z); if (w.p.y < g) { this.fx.explosion({ ...w.p, y: g + 2 }, 1.1); this.fx.splash({ ...w.p, y: g }, w.sea); this.boomSound(w.p, 1); return false; } w.acc += dt * 40; while (w.acc > 1) { w.acc--; const q = Math.random() * dt, x = w.p.x - w.v.x * q, y = w.p.y - w.v.y * q, z = w.p.z - w.v.z * q; this.fx.emit(x, y, z, w.v.x * .3, w.v.y * .3, w.v.z * .3, .35, 3.5, 6, 3.2, 1.4, .4, .9, 1); this.fx.emit(x, y, z, 0, 2, 0, 3.4, 3, 13, .09, .085, .08, .6); } return w.t < 14; });
@@ -230,17 +252,30 @@ export class Game {
 
   // --- Hedefleme ------------------------------------------------------------------------------
   foes() { return [...this.planes.values()].filter(p => p.alive && this.isEnemy(p)); }
-  score(p) { const d = sub(p.p, this.self.p), R = len(d), a = Math.acos(clamp(dot(d, this.nose) / R, -1, 1)); return a * 5200 + R; }
+  score(p) { const d = sub(p.p, this.self.p), R = len(d), a = Math.acos(clamp(dot(d, this.nose) / R, -1, 1)); return a * 6000 + R; }
+  // Baktığın düşman hedef olur. T ile elle seçilen hedef 10 saniye boyunca korunur.
   pickTarget() {
-    if (!this.self?.alive) return; const T = this.planes.get(this.target), F = this.foes(); if (!F.length) { this.target = 255; return; } const best = F.reduce((a, b) => this.score(a) < this.score(b) ? a : b);
-    if (!T?.alive) { this.target = best.id; return; }
-    // Hedef uzun süre görüş dışında kalır ve önde başka biri varsa ona geç
-    const off = p => Math.acos(clamp(dot(norm(sub(p.p, this.self.p)), this.nose), -1, 1)); if (best !== T && off(T) > 1.3 && off(best) < .4) { this.away = (this.away || 0) + 1; if (this.away > 100) { this.target = best.id; this.away = 0; } } else this.away = 0;
+    if (!this.self?.alive) return; const T = this.planes.get(this.target), F = this.foes(), now = performance.now(); if (!F.length) { this.target = 255; return; }
+    if (T?.alive && now - this.manualT < 10000) return; const id = chooseTarget(this.self.p, this.nose, F, T?.alive ? this.target : 255, this.latest?.lockTarget === this.target ? this.latest.lock : 0);
+    if (id === this.target) { this.better = 0; return; } if (!this.better) this.better = now; if (!T?.alive || now - this.better > 350) { this.target = id; this.better = 0; }
   }
-  cycleTarget() { if (!this.self) return; const F = this.foes().sort((a, b) => this.score(a) - this.score(b)); if (!F.length) return; const i = F.findIndex(p => p.id === this.target); this.target = i === 0 && performance.now() - (this.cycT || 0) > 1500 ? (F[1] || F[0]).id : F[(i + 1) % F.length].id; this.cycT = performance.now(); this.audio.click(); }
+  cycleTarget() { if (!this.self) return; const F = this.foes().sort((a, b) => this.score(a) - this.score(b)); if (!F.length) return; const i = F.findIndex(p => p.id === this.target); this.target = i === 0 && performance.now() - (this.cycT || 0) > 1500 ? (F[1] || F[0]).id : F[(i + 1) % F.length].id; this.cycT = this.manualT = performance.now(); this.audio.click(); }
   info() {
-    const me = this.self, T = this.planes.get(this.target), s = this.latest; this.lead = null; if (!me?.alive || !this.pred) return;
-    if (T?.alive) { const g = gunOf(me.fp), r = sub(T.p, me.p), v = sub(T.v, me.v), t = interceptTime(r, v, g.speed); if (t > 0 && t < BULLET_LIFE && len(r) < 1500) this.lead = mad(T.p, v, t); }
+    const me = this.self, T = this.planes.get(this.target), s = this.latest, now = performance.now(); this.lead = null; this.gunReady = false; this.aimAngles = null; this.lockedBy = null; if (!me?.alive || !this.pred) return;
+    this.hasMissile = this.wlist.some(w => countWeapon(me.fl, s.mask, w));
+    // Mesafeye uygun füzeyi kendiliğinden seç (R ile elle seçim 12 saniye geçerli)
+    if (now - this.manualW > 12000 && !this.locked()) { const w = chooseWeapon(this.wlist, me.fl, s.mask, me.p, T?.alive ? T : null, this.weapon); if (w && w !== this.weapon) { this.weapon = w; this.wsel = this.wlist.indexOf(w); } }
+    if (T?.alive) {
+      const g = gunOf(me.fp), r = sub(T.p, me.p), v = sub(T.v, me.v), t = interceptTime(r, v, g.speed), R = len(r); if (t > 0 && t < BULLET_LIFE && R < 1500) this.lead = mad(T.p, v, t);
+      if (this.lead) this.gunReady = dot(norm(sub(this.lead, me.p)), this.nose) > Math.cos(RULES.gunAssist * DEG) && R < 1100;
+      const n = this.nose; this.aimAngles = { h: Math.atan2(n.x * r.z - n.z * r.x, n.x * r.x + n.z * r.z), v: Math.asin(clamp(r.y / R, -1, 1)) - Math.asin(clamp(n.y, -1, 1)) };
+      if (now - (this.clearT || 0) > 200) { this.clearT = now; this.clearLine = this.terrain.field.clear(me.p, T.p); }
+    }
+    this.problem = lockProblem(this.hasMissile ? this.weapon : null, me.p, this.nose, T?.alive ? T : null, this.clearLine);
+    this.advice = this.hasMissile && T?.alive && WEAPONS[this.weapon] ? shotAdvice(this.weapon, me.p, this.nose, T) : '';
+    for (const p of this.planes.values()) if (p !== me && p.alive && p.locking) this.lockedBy = p.id;
+    this.inbound = [...this.missiles.values()].find(m => m.owner === this.me && m.target !== 255 && m.target === this.target) || null;
+    this.guiding = [...this.missiles.values()].some(m => m.owner === this.me && m.target !== 255 && WEAPONS[m.w].type === 'SARH');
     const A = AIRCRAFT[me.fp]; this.needSupply = me.hp < A.hp * .6 || s.flares < 2 || this.wlist.every(w => !countWeapon(me.fl, s.mask, w)); const p = me.p, q = mad(p, me.v, 3); this.pullUp = !this.assist && (q.y < this.ground(q.x, q.z) + 60);
   }
 

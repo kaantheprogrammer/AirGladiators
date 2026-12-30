@@ -50,13 +50,16 @@ ${ATMO_GLSL}${FIELD_GLSL}
 uniform sampler2D tCloud;
 uniform vec3 cGrassA, cGrassB, cForest, cRock, cSoil, cSand, cDeep, cShallow;
 uniform vec4 uBase[2]; uniform float uBaseY[2]; uniform float uDetail;
-vec4 N4(vec2 p) { return texture2D(tNoise, p); }
+// Dallanmaların içinde örtük türevli doku okumak D3D'de iki tarafı da hesaplatır; bu yüzden LOD elle verilir.
+float gL; // log2(piksel başına metre)
+vec4 NL(vec2 p, float per) { return textureLod(tNoise, p / per, gL - log2(per / NOISE_N)); }
+vec4 NU(vec2 uv, float per) { return textureLod(tNoise, uv, gL - log2(per / NOISE_N)); }
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 
 // Tarla parselleri: her bölge kendi yönünde ızgaralanır
 vec4 farm(vec2 p, float px) {
-  vec2 rg = floor(p / 1900.0 + (N4(p / 26000.0).rg - 0.5) * 1.6); float a = hash(rg) * 3.14159;
-  vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * p; q += (N4(p / 2600.0).rg - 0.5) * 46.0;
+  vec2 rg = floor(p / 1900.0 + (NL(p, 26000.0).rg - 0.5) * 1.6); float a = hash(rg) * 3.14159;
+  vec2 q = mat2(cos(a), -sin(a), sin(a), cos(a)) * p; q += (NL(p, 2600.0).rg - 0.5) * 46.0;
   vec2 sz = vec2(90.0 + 130.0 * hash(rg + 3.1), 170.0 + 240.0 * hash(rg + 7.7));
   float row = floor(q.y / sz.y); q.x += hash(vec2(row, rg.x)) * sz.x; vec2 id = vec2(floor(q.x / sz.x), row), f = fract(vec2(q.x / sz.x, q.y / sz.y));
   float k = hash(id + rg * 17.0), k2 = hash(id * 1.7 + 4.0);
@@ -67,17 +70,17 @@ vec4 farm(vec2 p, float px) {
   return vec4(c, 1.0);
 }
 // Pist: yarı genişlik 24 m, yarı uzunluk 1500 m + taksi yolu + apron
-vec4 runway(vec2 p, float px) {
+vec4 runway(vec2 p, float px, vec2 nz) {
   vec4 o = vec4(0.0);
   for (int i = 0; i < 2; i++) {
     vec2 d = p - uBase[i].xy; float s = uBase[i].z, c = uBase[i].w; vec2 q = vec2(d.x * c + d.y * s, d.x * s - d.y * c); // x: enine, y: boyuna
     if (abs(q.y) > 1700.0 || abs(q.x) > 700.0) continue;
-    float aa = max(px, 0.4), asph = 0.0; vec3 col = vec3(0.075, 0.077, 0.082) * (0.85 + 0.35 * N4(p / 60.0).g);
+    float aa = max(px, 0.4), asph = 0.0; vec3 col = vec3(0.075, 0.077, 0.082) * (0.85 + 0.35 * nz.y);
     asph = max(asph, smoothstep(24.0 + aa, 24.0, abs(q.x)) * smoothstep(1500.0 + aa, 1500.0, abs(q.y)));
     float taxi = smoothstep(9.0 + aa, 9.0, abs(q.x - 190.0)) * smoothstep(1400.0 + aa, 1400.0, abs(q.y));
     for (int k = -2; k <= 2; k++) taxi = max(taxi, smoothstep(9.0 + aa, 9.0, abs(q.y - float(k) * 695.0)) * step(0.0, q.x) * step(q.x, 190.0));
     float apron = smoothstep(aa, 0.0, max(abs(q.x - 300.0) - 90.0, abs(q.y) - 420.0));
-    vec3 cc = mix(vec3(0.27, 0.265, 0.25) * (0.85 + 0.3 * N4(p / 90.0).r), col, max(asph, taxi * 0.8));
+    vec3 cc = mix(vec3(0.27, 0.265, 0.25) * (0.85 + 0.3 * nz.x), col, max(asph, taxi * 0.8));
     float mk = smoothstep(0.5 + aa, 0.5, abs(q.x)) * step(fract(q.y / 60.0), 0.55) * step(abs(q.y), 1380.0);
     mk = max(mk, smoothstep(0.5 + aa, 0.5, abs(abs(q.x) - 22.5)));
     mk = max(mk, step(1420.0, abs(q.y)) * step(abs(q.y), 1465.0) * step(0.45, fract(q.x / 3.6)) * step(abs(q.x), 20.0));
@@ -91,21 +94,23 @@ vec4 runway(vec2 p, float px) {
 
 void main() {
   vec2 p = vP.xz; float dist = distance(vP, uCam), w = nearW(p);
-  vec4 t = vec4(0.5, 0.5, 1.0, 0.5), t2 = texture2D(tNF, uvF(p)), lm = vec4(1.0, 0.5, 0.5, 1.0);
-  t = t2; if (w > 0.0) { t = mix(t2, texture2D(tNN, uvN(p)), w); lm = mix(lm, texture2D(tLM, uvN(p)), w); }
+  vec2 gx = dFdx(p), gy = dFdy(p); float ga = dot(gx, gx), gb = dot(gy, gy), gm = max(ga, gb); gL = 0.5 * log2(max(max(sqrt(ga * gb), gm * 0.18), 1e-4)); // eğik bakışta fazla bulanmasın
+  vec4 t = vec4(0.5, 0.5, 1.0, 0.5), lm = vec4(1.0, 0.5, 0.5, 1.0);
+  if (w < 1.0) t = textureGrad(tNF, uvF(p), gx / FS, gy / FS);
+  if (w > 0.0) { vec2 u = uvN(p), ux = gx / NS, uy = gy / NS; t = mix(t, textureGrad(tNN, u, ux, uy), w); lm = mix(lm, textureGrad(tLM, u, ux, uy), w); }
   vec3 N = vec3(t.x * 2.0 - 1.0, 0.0, t.y * 2.0 - 1.0); N.y = sqrt(max(0.02, 1.0 - dot(N.xz, N.xz)));
   vec3 Ns = normalize(vec3(N.x * 1.45, N.y, N.z * 1.45));
-  float s = t.w * 2.0 - 1.0, shoreH = sign(s) * s * s * 64.0, px = fwidth(p.x) + fwidth(p.y);
+  float s = t.w * 2.0 - 1.0, shoreH = sign(s) * s * s * 64.0, px = abs(gx.x) + abs(gy.x) + abs(gx.y) + abs(gy.y);
   float cs = texture2D(tCloud, (p + uSunDir.xz / max(uSunDir.y, 0.15) * (2500.0 - vP.y)) / 61440.0 + 0.5).r;
   float sunV = lm.x * (1.0 - 0.62 * cs), ao = clamp(0.55 + (lm.y - 0.5) * 1.1 + 0.25, 0.35, 1.15);
   vec3 V = normalize(uCam - vP), col;
-  vec4 n1 = N4(p / 9200.0), n2 = N4(p / 1500.0), n3 = N4(p / 290.0), n4 = N4(p / 61.0);
+  vec4 n1 = NL(p, 9200.0), n2 = NL(p, 1500.0), n3 = NL(p, 290.0), n4 = NL(p, 61.0);
   float edge = shoreH + (n3.g - 0.5) * 1.2 * smoothstep(6000.0, 500.0, dist);
 
   if (uBio2.w > 0.5 && edge < 0.35) {
     // --- Deniz ---
     float dep = max(-shoreH, 0.0), fade = 1.0 / (1.0 + dist * 0.00035);
-    vec2 w1 = N4(p / 420.0 + uTime * vec2(0.004, 0.0025)).ba - 0.5, w2 = N4(p / 97.0 - uTime * vec2(0.011, 0.006)).ba - 0.5, w3 = N4(p.yx / 23.0 + uTime * vec2(0.03, 0.017)).ba - 0.5;
+    vec2 w1 = NU(p / 420.0 + uTime * vec2(0.004, 0.0025), 420.0).ba - 0.5, w2 = NU(p / 97.0 - uTime * vec2(0.011, 0.006), 97.0).ba - 0.5, w3 = NU(p.yx / 23.0 + uTime * vec2(0.03, 0.017), 23.0).ba - 0.5;
     vec2 wn = (w1 * 0.30 + w2 * 0.30 * fade + w3 * 0.26 * fade * fade) * (0.55 + 0.5 * fade);
     vec3 n = normalize(vec3(wn.x, 1.0, wn.y));
     float nv = max(dot(n, V), 0.02), F = 0.02 + 0.98 * pow(1.0 - nv, 5.0); F *= 0.72;
@@ -119,7 +124,7 @@ void main() {
     col = mix(col, (uSunCol * max(uSunDir.y, 0.1) * sunV + uAmb) * 0.5, foam * 0.75 * smoothstep(9000.0, 2000.0, dist));
   } else {
     // --- Kara ---
-    float h = vP.y, det = smoothstep(2600.0, 300.0, dist) * uDetail; vec4 n5 = det > 0.0 ? N4(p / 11.0) : vec4(0.5);
+    float h = vP.y, det = smoothstep(2600.0, 300.0, dist) * uDetail; vec4 n5 = vec4(0.5); if (det > 0.0) n5 = NL(p, 11.0);
     float slope = 1.0 - N.y, dry = clamp(uBio2.y + (n1.r - 0.5) * 1.0 + (lm.z - 0.5) * 0.8, 0.0, 1.0);
     vec3 c = mix(cGrassA, cGrassB, clamp(dry * 0.8 + (n2.g - 0.5) * 0.7, 0.0, 1.0));
     c *= 0.82 + 0.36 * n3.g; c = mix(c, cSoil, smoothstep(0.6, 0.86, n3.r * 0.55 + n2.g * 0.55) * (0.25 + 0.5 * uBio2.y));
@@ -134,12 +139,12 @@ void main() {
     c = mix(c, fc, fm);
     // Kaya: dik yamaçlar ve sırtlar, yüksekliğe bağlı katmanlar
     float rk = smoothstep(0.20, 0.42, slope + (n3.g - 0.5) * 0.22 + (lm.y - 0.5) * 0.18 + smoothstep(uBio1.y, uBio1.y + 700.0, h) * 0.15);
-    vec3 rc = cRock * (0.62 + 0.75 * n3.r) * (0.85 + 0.3 * N4(vec2(p.x * 0.002 + p.y * 0.0013, h * 0.021)).g) * (0.8 + 0.4 * n4.g);
-    c = mix(c, rc, rk); fm *= 1.0 - rk;
+    if (rk > 0.004) c = mix(c, cRock * (0.62 + 0.75 * n3.r) * (0.85 + 0.3 * NU(vec2(p.x * 0.002 + p.y * 0.0013, h * 0.021), 90.0).g) * (0.8 + 0.4 * n4.g), rk);
+    fm *= 1.0 - rk;
     if (uBio2.w > 0.5) c = mix(cSand * (0.8 + 0.4 * n4.g), c, smoothstep(1.2, 4.5, shoreH + (n3.g - 0.5) * 3.0));
     float sn = smoothstep(uBio1.x - 180.0, uBio1.x + 260.0, h + (n2.g - 0.5) * 520.0 + (n3.g - 0.5) * 260.0 + N.z * -420.0 - (lm.y - 0.5) * 500.0) * smoothstep(0.62, 0.34, slope + (n3.g - 0.5) * 0.15);
     c = mix(c * 0.72, vec3(0.62, 0.66, 0.72), sn);
-    vec4 rw = runway(p, px); c = mix(c, rw.rgb, rw.a);
+    vec4 rw = vec4(0.0); if (min(distance(p, uBase[0].xy), distance(p, uBase[1].xy)) < 1850.0) { rw = runway(p, px, vec2(n4.r, n4.g)); c = mix(c, rw.rgb, rw.a); }
     // Ayrıntı normalleri
     float k = (1.0 - rw.a) * (1.0 - sn * 0.75);
     vec2 dn = (n2.ba - 0.5) * (0.35 + 0.9 * rk) * (1.0 - fl) + (n3.ba - 0.5) * (0.6 + 1.0 * rk) * (1.0 - fl * 0.8) * smoothstep(26000.0, 4000.0, dist) + (n4.ba - 0.5) * (0.4 + 0.9 * fm + 0.6 * rk) * smoothstep(9000.0, 1200.0, dist) + (n5.ba - 0.5) * (0.3 + 0.8 * fm) * det;
@@ -166,7 +171,7 @@ export class Terrain {
     this.fieldUniforms = { tHN: { value: null }, tHF: { value: null }, tNN: { value: null }, tNF: { value: null }, tLM: { value: null }, tNoise: { value: noise }, uBio1: { value: new THREE.Vector4() }, uBio2: { value: new THREE.Vector4() } };
     const col = () => ({ value: new THREE.Color() });
     this.uniforms = { ...atmoUniforms, ...this.fieldUniforms, tCloud: { value: null }, cGrassA: col(), cGrassB: col(), cForest: col(), cRock: col(), cSoil: col(), cSand: col(), cDeep: col(), cShallow: col(), uBase: { value: [new THREE.Vector4(1e6, 1e6, 0, 1), new THREE.Vector4(1e6, 1e6, 0, 1)] }, uBaseY: { value: [0, 0] }, uDetail: { value: 1 } };
-    this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide }));
+    this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERT, fragmentShader: FRAG, defines: { NOISE_N: noise.image.width.toFixed(1) }, side: THREE.DoubleSide }));
     this.mesh.frustumCulled = false; this.mesh.visible = false; this.lodScale = 2.3;
     this.fr = new THREE.Frustum(); this.box = new THREE.Box3(); this.pm = new THREE.Matrix4();
   }
@@ -212,7 +217,7 @@ export class Terrain {
       this.box.min.set(x, this.lo[lv][k], z); this.box.max.set(x + s, this.hi[lv][k], z + s);
       if (!this.fr.intersectsBox(this.box)) return;
       const dx = Math.max(x - c.x, 0, c.x - x - s), dz = Math.max(z - c.z, 0, c.z - z - s), dy = Math.max(this.box.min.y - c.y, 0, c.y - this.box.max.y), d = Math.hypot(dx, dy, dz);
-      if (lv > 0 && d < LEAF * this.lodScale * 2 ** (lv - 1)) { for (let q = 0; q < 4; q++) visit(lv - 1, i * 2 + (q & 1), j * 2 + (q >> 1)); return; }
+      if (lv > 0 && d < LEAF * this.lodScale * 2 ** (lv - 1)) { const f = (c.x > x + s / 2 ? 1 : 0) | (c.z > z + s / 2 ? 2 : 0); for (let e = 0; e < 4; e++) { const q = f ^ e; visit(lv - 1, i * 2 + (q & 1), j * 2 + (q >> 1)); } return; } // yakından uzağa: örtülen pikseller boyanmaz
       if (n < MAXI) { a[n * 4] = x; a[n * 4 + 1] = z; a[n * 4 + 2] = s; a[n * 4 + 3] = LEAF * this.lodScale * 2 ** lv; n++; }
     };
     visit(LEVELS - 1, 0, 0);
