@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air Gladiators</title>
+<meta name="description" content="Tarayıcıda oynanan çok oyunculu 3D it dalaşı. Uçağını seç, füzeni yükle, arkadaşlarını odaya çağır.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%23151c21'/%3E%3Cpath d='M16 3l2.2 9.5L29 20v2.6l-10.5-2.8-.8 5.4 3.3 2.6V29l-5-1-5 1v-1.200l3.300-2.600-.8-5.400L3 22.600V20l10.800-7.500z' fill='%23e9eef0'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/css/style.css">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="view" aria-label="Oyun görüntüsü"></canvas>
+<canvas id="hud" aria-hidden="true"></canvas>
+<div id="ui"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="boot"><p id="boot-text">Harita yükleniyor</p><div class="bar"><i id="boot-bar"></i></div></div>
+<script type="module" src="/js/main.js"></script>
+</body>
+</html>
